@@ -1,0 +1,13 @@
+{
+  "name": "zincyanide-claudecode-tools",
+  "owner": {
+    "name": "zincyanide"
+  },
+  "plugins": [
+    {
+      "name": "db-access",
+      "source": "./db-access-plugin",
+      "description": "Guarded database access (MySQL first) for code agents: schema introspection, auto-LIMIT reads, user-confirmed writes"
+    }
+  ]
+}

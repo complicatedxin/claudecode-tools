@@ -1,0 +1,10 @@
+{
+  "name": "db-access",
+  "displayName": "DB Access",
+  "version": "0.1.0",
+  "description": "Guarded database access for code agents: schema introspection, read queries with automatic LIMIT, user-confirmed writes (INSERT/UPDATE/DELETE only). MySQL first, JDBC-extensible.",
+  "author": {
+    "name": "zincyanide"
+  },
+  "keywords": ["database", "mysql", "sql", "mcp"]
+}

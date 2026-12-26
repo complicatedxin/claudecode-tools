@@ -1,0 +1,35 @@
+{
+  "defaults": {
+    "defaultQueryLimit": 20,
+    "maxQueryRows": 1000,
+    "queryTimeoutSeconds": 30,
+    "maxCellContentLength": 2000
+  },
+  "datasources": [
+    {
+      "name": "dev-mysql",
+      "type": "mysql",
+      "host": "127.0.0.1",
+      "port": 3306,
+      "database": "mydb",
+      "user": "root",
+      "password": "${MYSQL_DEV_PASSWORD}",
+      "read": true,
+      "write": true,
+      "writeDenyTables": ["audit_*"],
+      "params": { "useSSL": "false" }
+    },
+    {
+      "name": "prod-readonly",
+      "type": "mysql",
+      "host": "prod.example.com",
+      "port": 3306,
+      "database": "app",
+      "user": "reader",
+      "password": "${MYSQL_PROD_PASSWORD}",
+      "read": true,
+      "write": false,
+      "params": { "useSSL": "true" }
+    }
+  ]
+}

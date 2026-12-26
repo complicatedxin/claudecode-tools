@@ -1,0 +1,117 @@
+# db-access — Claude Code 数据库访问插件
+
+让 code agent 在 vibe coding 时**自主发现 schema、组装 SQL、执行并读取结果**，同时人保留对
+「连哪个库、能写不能写」的最终控制。核心前提：**agent 组装的 SQL 一律视为不可信**，
+所有语句先过安全护栏（fail-closed：解析失败/无法判定 → 拒绝）。
+
+- 形态：标准 **MCP server**（stdio，其他支持 MCP 的 agent 也能用）+ Claude Code plugin 包装
+- 技术：Java 21 构建/运行（自有代码 Java 8 语法级别），官方 MCP Java SDK + JDBC + HikariCP + JSqlParser
+- 数据库：**MySQL 优先**；其他数据库 = 新增 `Dialect` 实现 + JDBC 驱动（见「扩展」）
+
+## 工具面（5 个 MCP 工具）
+
+| 工具 | 说明 |
+|---|---|
+| `list_datasources` | 数据源清单 + 读写开关 + 状态（**绝不返回凭证**） |
+| `list_tables` | 表清单（名称/类型/注释），不受 read 开关限制 |
+| `describe_table` | 列/类型/可空/默认值/键/索引/外键/表注释，不受 read 开关限制 |
+| `query` | 只读执行（SELECT/SHOW/EXPLAIN/DESCRIBE）；无 LIMIT 自动追加 `LIMIT 20`（可配）；显式 LIMIT 超上限被钳制 |
+| `execute` | **仅 INSERT/UPDATE/DELETE**；每次调用经 Claude Code 确认弹窗向你展示 SQL |
+
+## 安全护栏
+
+- 单语句强制；多语句堆叠、MySQL 可执行注释（`/*!…*/`）拒绝；JDBC `allowMultiQueries=false` 双保险
+- UPDATE/DELETE 必须有 WHERE，且拒绝恒真式（`1=1`、`TRUE`、`id=5 OR 1=1` 等，尽力检测）
+- DDL/存储过程/权限操作（CREATE/ALTER/DROP/TRUNCATE/GRANT/CALL/LOAD DATA/REPLACE…）一律拒绝，
+  错误信息提示 agent 转交用户手动执行
+- 系统库禁写：`mysql` / `information_schema` / `performance_schema` / `sys`
+- 表级写黑名单 `writeDenyTables`（支持 `*` 通配）；多表 UPDATE/DELETE、子查询涉及的表全部校验
+- 行数三层防护：SQL LIMIT 追加/钳制 → JDBC `setMaxRows` → 结果截断标记；单元格超长截断
+- 查询超时（默认 30s）+ 连接/socket 超时；`SELECT INTO OUTFILE`、`FOR UPDATE` 拒绝
+- 审计日志：所有写操作（放行/拒绝/失败）与查询拒绝，JSON lines 记录
+
+## 构建
+
+需要 **JDK 17+（建议 21）+ Maven 3.6+**。自有代码为 Java 8 语法/API 级别
+（animal-sniffer 强制校验）；运行时因官方 MCP SDK 需要 JRE 17+。
+
+```bash
+mvn package        # 产物: dist/db-access-claudecode.jar（shaded fat jar）
+mvn test           # 38 个安全矩阵/配置测试
+```
+
+## 配置
+
+配置文件路径：环境变量 `DB_ACCESS_CONFIG` 指定，缺省 `~/.claudecode-tools/.db-access/config.json`。
+参考 [config.example.json](config.example.json)。密码推荐 `${ENV_VAR}` 环境变量引用
+（缺失时该数据源标记 misconfigured 并给出清晰错误，不会崩溃）。
+
+```json
+{
+  "defaults": {
+    "defaultQueryLimit": 20,      // SELECT 无显式 LIMIT 时自动追加的行数
+    "maxQueryRows": 1000,         // 查询结果行数硬上限（显式 LIMIT 也会被钳制）
+    "queryTimeoutSeconds": 30,    // 语句查询超时
+    "maxCellContentLength": 2000  // 单元格内容最大字符数，超出截断
+  },
+  "datasources": [{
+    "name": "dev-mysql", "type": "mysql",
+    "host": "127.0.0.1", "port": 3306, "database": "mydb",
+    "user": "root", "password": "${MYSQL_DEV_PASSWORD}",
+    "read": true,                 // 数据查询开关（schema 工具始终可用），默认 true
+    "write": true,                // 写工具开关，默认 true
+    "writeDenyTables": ["audit_*"],  // write=true 时的表级写黑名单（* 通配）
+    "params": { "useSSL": "false" }  // 额外 JDBC 参数（安全关键参数由服务端强制）
+  }]
+}
+```
+
+- 数据源级可覆盖 `defaults` 中四个同名键
+- 顶层可选 `auditLogFile` 覆盖审计日志路径；**缺省写 MCP server 所在目录**
+  （即 `dist/audit.log`，运行时按 jar 位置推导）
+- 未知配置键会直接报错（防止拼写错误被静默忽略）
+
+## 安装到 Claude Code
+
+临时加载（开发调试）：
+
+```bash
+claude --plugin-dir D:/Java/project/claudecode-tools/db-access-plugin
+```
+
+永久安装（monorepo 根目录即 marketplace，见上级目录 README）：
+
+```
+claude plugin marketplace add complicatedxin/claudecode-tools
+claude plugin install db-access@zincyanide-claudecode-tools
+```
+
+稀疏检出（只检出本插件目录）：
+
+```
+claude plugin marketplace add complicatedxin/claudecode-tools --sparse db-access-plugin
+```
+
+本地 monorepo：`claude plugin marketplace add D:/Java/project/claudecode-tools`。
+
+安装后 `/mcp` 可见 `db-access` 的 5 个工具；skill `db-access` 会指导 agent 正确使用。
+其他 MCP 客户端：直接以 stdio 方式启动
+`java -Xmx96m -XX:+UseSerialGC -jar dist/db-access-claudecode.jar`。
+
+> 写操作确认：`execute` 带 `destructiveHint=true` 注解，Claude Code 默认每次调用弹窗展示 SQL。
+> 请勿将 `execute` 加入免确认 allowlist，否则失去逐次确认保护。
+
+## 扩展其他数据库
+
+1. 实现 `db/Dialect.java`（JDBC URL、系统库清单、information_schema 风格的自省查询）
+2. `pom.xml` 加对应 JDBC 驱动
+3. 在 `db/Dialects.java` 注册，配置 `type` 使用新值
+
+SQL 护栏基于 JSqlParser 多方言 AST；LIMIT 改写目前为 MySQL 风格，接入其他方言时按需调整。
+
+## 已知边界（MVP）
+
+- 每次调用独立 autocommit，无跨调用事务
+- 恒真式检测为尽力而为（简单常量式），复杂恒真式不保证识别——写操作仍有用户确认兜底
+- SELECT 中调用的存储函数若有副作用无法静态拦截（数据库账号权限是最终防线，建议最小权限账号）
+- 远程 HTTP/SSE 部署、数据脱敏未实现

@@ -1,0 +1,10 @@
+target/
+# dist/db-access-claudecode.jar MUST be committed: GitHub plugin installs clone the
+# repo and there is no build-on-install step. Audit logs in dist/ stay ignored via *.log.
+*.log
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/

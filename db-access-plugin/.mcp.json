@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "db-access": {
+      "command": "java",
+      "args": [
+        "-Xmx96m",
+        "-XX:+UseSerialGC",
+        "-jar",
+        "${CLAUDE_PLUGIN_ROOT}/dist/db-access-claudecode.jar"
+      ]
+    }
+  }
+}

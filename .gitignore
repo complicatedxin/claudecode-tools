@@ -1,0 +1,14 @@
+# Build outputs & temp (plugin build artifacts like dist/*.jar MUST be committed:
+# GitHub plugin installs clone the repo and there is no build-on-install step)
+target/
+*.log
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+Thumbs.db
+.DS_Store
