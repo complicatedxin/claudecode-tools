@@ -77,6 +77,8 @@ public final class ConfigLoader {
         try {
             ds.host = expand(ds.host);
             ds.database = expand(ds.database);
+            ds.file = expand(ds.file);
+            ds.schema = expand(ds.schema);
             ds.user = expand(ds.user);
             ds.password = expand(ds.password);
             for (Map.Entry<String, String> e : ds.params.entrySet()) {
@@ -91,23 +93,33 @@ public final class ConfigLoader {
         } else if (!seenNames.add(ds.name)) {
             errors.add("duplicate datasource name '" + ds.name + "'");
         }
-        if (!"mysql".equals(ds.type)) {
-            errors.add("unsupported type '" + ds.type + "' (supported: mysql)");
+        boolean sqlite = "sqlite".equalsIgnoreCase(ds.type);
+        if (com.zincyanide.dbaccess.db.Dialects.forType(ds.type) == null) {
+            errors.add("unsupported type '" + ds.type + "' (supported: mysql, postgresql, sqlite, sqlserver)");
         }
-        if (isBlank(ds.host)) {
-            errors.add("'host' is required");
+        if (sqlite) {
+            if (isBlank(ds.file)) {
+                errors.add("'file' is required for sqlite (path or :memory:)");
+            }
+        } else {
+            if (isBlank(ds.host)) {
+                errors.add("'host' is required");
+            }
+            if (isBlank(ds.database)) {
+                errors.add("'database' is required");
+            }
+            if (isBlank(ds.user)) {
+                errors.add("'user' is required");
+            }
+            if (ds.password == null) {
+                errors.add("'password' is required (use \"\" for empty, or ${ENV_VAR})");
+            }
+            if (ds.port < 1 || ds.port > 65535) {
+                errors.add("'port' out of range: " + ds.port);
+            }
         }
-        if (isBlank(ds.database)) {
-            errors.add("'database' is required");
-        }
-        if (isBlank(ds.user)) {
-            errors.add("'user' is required");
-        }
-        if (ds.password == null) {
-            errors.add("'password' is required (use \"\" for empty, or ${ENV_VAR})");
-        }
-        if (ds.port < 1 || ds.port > 65535) {
-            errors.add("'port' out of range: " + ds.port);
+        if (ds.schema != null && ds.schema.trim().isEmpty()) {
+            ds.schema = null;
         }
 
         int defaultQueryLimit = pick(ds.defaultQueryLimit, def.defaultQueryLimit);

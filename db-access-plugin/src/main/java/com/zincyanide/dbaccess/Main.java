@@ -34,13 +34,14 @@ public final class Main {
     private static final Logger LOG = LoggerFactory.getLogger(Main.class);
 
     private static final String INSTRUCTIONS =
-            "Guarded database access for code agents. Workflow: list_datasources -> "
-                    + "list_tables / describe_table -> assemble SQL -> query (reads), execute "
-                    + "(single write) or execute_batch (atomic multi-statement write); writes are "
-                    + "user-confirmed. query auto-appends LIMIT 20 when absent. Writes accept "
-                    + "INSERT/UPDATE/DELETE only; UPDATE/DELETE need a real WHERE; DDL must be run "
-                    + "by the user manually. Config hot-reloads within seconds. Never retry a "
-                    + "rejected statement unchanged — read the rejection reason.";
+            "Guarded database access for code agents (MySQL / PostgreSQL / SQLite / SQL Server). "
+                    + "Workflow: list_datasources -> list_tables / describe_table -> assemble SQL "
+                    + "in the datasource's dialect -> query (reads), execute (single write) or "
+                    + "execute_batch (atomic multi-statement write); writes are user-confirmed. "
+                    + "query auto-caps rows (LIMIT 20; SQL Server uses TOP/OFFSET-FETCH). Writes "
+                    + "accept INSERT/UPDATE/DELETE only; UPDATE/DELETE need a real WHERE; DDL must "
+                    + "be run by the user manually. Config hot-reloads within seconds. Never retry "
+                    + "a rejected statement unchanged — read the rejection reason.";
 
     private Main() {
     }

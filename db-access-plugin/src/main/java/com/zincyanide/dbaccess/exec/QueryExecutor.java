@@ -2,6 +2,8 @@ package com.zincyanide.dbaccess.exec;
 
 import com.zincyanide.dbaccess.config.Config;
 import com.zincyanide.dbaccess.db.DataSourceManager;
+import com.zincyanide.dbaccess.db.Dialect;
+import com.zincyanide.dbaccess.db.Dialects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,7 +53,9 @@ public final class QueryExecutor {
         r.results = new ArrayList<BatchResult.StatementResult>();
         int current = 0;
         try (Connection c = dsm.get(ds)) {
-            c.setReadOnly(false);
+            if (connectionReadOnlySupported(ds)) {
+                c.setReadOnly(false);
+            }
             c.setAutoCommit(false);
             try {
                 for (current = 0; current < statements.size(); current++) {
@@ -106,7 +110,9 @@ public final class QueryExecutor {
         int max = ds.effective.maxQueryRows;
         QueryResult r = new QueryResult();
         try (Connection c = dsm.get(ds)) {
-            c.setReadOnly(true);
+            if (connectionReadOnlySupported(ds)) {
+                c.setReadOnly(true);
+            }
             try (Statement st = c.createStatement()) {
                 st.setQueryTimeout(ds.effective.queryTimeoutSeconds);
                 st.setMaxRows(max + 1); // one extra row to detect truncation
@@ -164,7 +170,9 @@ public final class QueryExecutor {
         long t0 = System.currentTimeMillis();
         ExecResult r = new ExecResult();
         try (Connection c = dsm.get(ds)) {
-            c.setReadOnly(false);
+            if (connectionReadOnlySupported(ds)) {
+                c.setReadOnly(false);
+            }
             try (Statement st = c.createStatement()) {
                 st.setQueryTimeout(ds.effective.queryTimeoutSeconds);
                 r.affectedRows = st.executeUpdate(sql, Statement.RETURN_GENERATED_KEYS);
@@ -182,6 +190,11 @@ public final class QueryExecutor {
         }
         r.elapsedMs = System.currentTimeMillis() - t0;
         return r;
+    }
+
+    private static boolean connectionReadOnlySupported(Config.Datasource ds) {
+        Dialect d = Dialects.forType(ds.type);
+        return d == null || d.supportsConnectionReadOnly();
     }
 
     private static Object cell(Object v, int maxLen) {

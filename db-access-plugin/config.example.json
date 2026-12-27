@@ -33,6 +33,40 @@
       "read": true,
       "write": false,
       "params": { "useSSL": "true" }
+    },
+    {
+      "name": "dev-pg",
+      "type": "postgresql",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "database": "app",
+      "schema": "public",
+      "user": "postgres",
+      "password": "${PG_DEV_PASSWORD}",
+      "read": true,
+      "write": true,
+      "writeDenyTables": ["audit_*"]
+    },
+    {
+      "name": "local-lite",
+      "type": "sqlite",
+      "file": "D:/data/app.db",
+      "read": true,
+      "write": true,
+      "writeDenyTables": ["audit_*"]
+    },
+    {
+      "name": "dev-mssql",
+      "type": "sqlserver",
+      "host": "127.0.0.1",
+      "port": 1433,
+      "database": "app",
+      "schema": "dbo",
+      "user": "sa",
+      "password": "${MSSQL_DEV_PASSWORD}",
+      "read": true,
+      "write": true,
+      "params": { "encrypt": "false", "trustServerCertificate": "true" }
     }
   ]
 }

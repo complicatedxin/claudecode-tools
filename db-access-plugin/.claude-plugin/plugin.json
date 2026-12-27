@@ -2,7 +2,7 @@
   "name": "db-access",
   "displayName": "DB Access",
   "version": "0.2.0",
-  "description": "Guarded database access for code agents: schema introspection, read queries with automatic LIMIT, user-confirmed writes (INSERT/UPDATE/DELETE only) incl. atomic batch transactions, config hot-reload. MySQL first, JDBC-extensible.",
+  "description": "Guarded database access for code agents (MySQL / PostgreSQL / SQLite / SQL Server): schema introspection, read queries with automatic row caps, user-confirmed writes (INSERT/UPDATE/DELETE only) incl. atomic batch transactions, config hot-reload, audit rotation. JDBC-extensible.",
   "author": {
     "name": "zincyanide"
   },

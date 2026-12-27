@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The five MCP tools: list_datasources, list_tables, describe_table, query, execute.
@@ -60,7 +61,7 @@ public final class Tools {
 
     private final ConfigManager cm;
     private final DataSourceManager dsm;
-    private final SqlGuard guard;
+    private final ConcurrentHashMap<String, SqlGuard> guards = new ConcurrentHashMap<String, SqlGuard>();
     private final QueryExecutor exec;
     private final AuditLog audit;
     private final McpJsonMapper mapper;
@@ -71,8 +72,30 @@ public final class Tools {
         this.dsm = dsm;
         this.audit = audit;
         this.mapper = mapper;
-        this.guard = new SqlGuard(Dialects.forType("mysql").systemSchemas());
         this.exec = new QueryExecutor(dsm);
+    }
+
+    private SqlGuard guardFor(String type) {
+        SqlGuard g = guards.get(type);
+        if (g == null) {
+            g = new SqlGuard(Dialects.forType(type));
+            SqlGuard prev = guards.putIfAbsent(type, g);
+            if (prev != null) {
+                g = prev;
+            }
+        }
+        return g;
+    }
+
+    /** Schema used for introspection and unqualified-name protection. */
+    private static String effectiveSchema(Config.Datasource ds, Dialect d) {
+        if (ds.schema != null && !ds.schema.trim().isEmpty()) {
+            return ds.schema.trim();
+        }
+        if (d.defaultSchema() != null) {
+            return d.defaultSchema();
+        }
+        return ds.database;
     }
 
     public void registerAll(McpServer.SyncSpecification<?> spec) {
@@ -150,9 +173,16 @@ public final class Tools {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("name", ds.name);
             m.put("type", ds.type);
-            m.put("host", ds.host);
-            m.put("port", Integer.valueOf(ds.port));
+            if (ds.file != null) {
+                m.put("file", ds.file);
+            } else {
+                m.put("host", ds.host);
+                m.put("port", Integer.valueOf(ds.port));
+            }
             m.put("database", ds.database);
+            if (ds.schema != null) {
+                m.put("schema", ds.schema);
+            }
             m.put("read", Boolean.valueOf(ds.read));
             m.put("write", Boolean.valueOf(ds.write));
             m.put("writeDenyTables", ds.writeDenyTables);
@@ -172,8 +202,8 @@ public final class Tools {
         try (Connection c = dsm.get(ds)) {
             Map<String, Object> out = new LinkedHashMap<String, Object>();
             out.put("datasource", ds.name);
-            out.put("database", ds.database);
-            out.put("tables", d.listTables(c, ds.database));
+            out.put("database", ds.database != null ? ds.database : ds.file);
+            out.put("tables", d.listTables(c, effectiveSchema(ds, d)));
             return ok(out);
         }
     }
@@ -185,7 +215,7 @@ public final class Tools {
         }
         Dialect d = dialect(ds);
         try (Connection c = dsm.get(ds)) {
-            Map<String, Object> detail = d.describeTable(c, ds.database, table.trim());
+            Map<String, Object> detail = d.describeTable(c, effectiveSchema(ds, d), table.trim());
             Object cols = detail.get("columns");
             if (cols instanceof List && ((List<?>) cols).isEmpty()) {
                 return err("table '" + table + "' not found in database '" + ds.database + "'.",
@@ -197,7 +227,7 @@ public final class Tools {
 
     private McpSchema.CallToolResult query(String dsName, String sql) throws Exception {
         Config.Datasource ds = resolve(dsName);
-        GuardResult g = guard.checkQuery(sql, ds);
+        GuardResult g = guardFor(ds.type).checkQuery(sql, ds);
         if (!g.allowed) {
             audit.write("query", ds.name, sql, "rejected", g.reason);
             return err(g.reason, null);
@@ -208,7 +238,7 @@ public final class Tools {
 
     private McpSchema.CallToolResult execute(String dsName, String sql) throws Exception {
         Config.Datasource ds = resolve(dsName);
-        GuardResult g = guard.checkExecute(sql, ds);
+        GuardResult g = guardFor(ds.type).checkExecute(sql, ds);
         if (!g.allowed) {
             audit.write("execute", ds.name, sql, "rejected", g.reason);
             return err(g.reason, null);
@@ -225,11 +255,17 @@ public final class Tools {
 
     private McpSchema.CallToolResult executeBatch(String dsName, Object statementsRaw) throws Exception {
         Config.Datasource ds = resolve(dsName);
+        Dialect d = dialect(ds);
+        if (!d.supportsTransactions()) {
+            return err("datasource type '" + ds.type + "' does not support transactions — "
+                    + "execute_batch is unavailable. Use single execute calls instead.", null);
+        }
         List<String> statements = validateStatements(statementsRaw, cm.get().defaults.maxBatchStatements);
         String auditSql = om.writeValueAsString(statements);
 
         // Precheck ALL statements before touching the database: any rejection refuses
         // the whole batch with zero execution.
+        SqlGuard guard = guardFor(ds.type);
         List<String> approved = new ArrayList<String>();
         for (int i = 0; i < statements.size(); i++) {
             GuardResult g = guard.checkExecute(statements.get(i), ds);

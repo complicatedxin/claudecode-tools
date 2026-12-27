@@ -24,6 +24,20 @@ safety guard before execution; rejections explain the violated rule.
    rolls back everything. Prefer it for related rows (e.g. parent + children).
    One confirmation shows all statements. Max 50 statements (maxBatchStatements).
 
+## Write SQL in the datasource's dialect
+
+`list_datasources` reports each datasource's `type`. Supported: mysql (MariaDB/
+TiDB/OceanBase MySQL-mode family), postgresql (PG-wire family), sqlite, sqlserver.
+
+- **SQL Server**: no LIMIT — use `TOP n`, or `ORDER BY ... OFFSET m ROWS FETCH
+  NEXT n ROWS ONLY` (ORDER BY is mandatory for OFFSET/FETCH). A MySQL-style
+  LIMIT is auto-converted; UNION queries need explicit TOP/OFFSET-FETCH.
+- **SQLite**: embedded file DB. PRAGMA statements are refused — use
+  list_tables/describe_table for introspection. `EXPLAIN QUERY PLAN` works.
+- **PostgreSQL**: mind the `schema` (default public); qualify names when needed.
+  `SELECT INTO` creates a table and is refused; `ON CONFLICT DO UPDATE` is fine.
+- Auto row-capping applies everywhere (default 20 when no explicit cap).
+
 ## Rules the guard enforces (do not fight them)
 
 - A SELECT without explicit `LIMIT` gets `LIMIT 20` appended automatically. For

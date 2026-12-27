@@ -1,6 +1,7 @@
 package com.zincyanide.dbaccess.guard;
 
 import com.zincyanide.dbaccess.config.Config;
+import com.zincyanide.dbaccess.db.Dialect;
 import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.expression.BooleanValue;
 import net.sf.jsqlparser.expression.DoubleValue;
@@ -15,23 +16,14 @@ import net.sf.jsqlparser.expression.operators.relational.NotEqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Table;
-import net.sf.jsqlparser.statement.DescribeStatement;
-import net.sf.jsqlparser.statement.ExplainStatement;
-import net.sf.jsqlparser.statement.ShowColumnsStatement;
-import net.sf.jsqlparser.statement.ShowStatement;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.Statements;
-import net.sf.jsqlparser.statement.UnsupportedStatement;
 import net.sf.jsqlparser.statement.delete.Delete;
 import net.sf.jsqlparser.statement.insert.Insert;
-import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.ParenthesedSelect;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 import net.sf.jsqlparser.statement.select.SetOperationList;
-import net.sf.jsqlparser.statement.select.TableStatement;
-import net.sf.jsqlparser.statement.show.ShowIndexStatement;
-import net.sf.jsqlparser.statement.show.ShowTablesStatement;
 import net.sf.jsqlparser.statement.update.Update;
 import net.sf.jsqlparser.statement.upsert.Upsert;
 import net.sf.jsqlparser.util.TablesNamesFinder;
@@ -46,13 +38,18 @@ import java.util.regex.Pattern;
  * The safety core. All SQL assembled by the agent is treated as untrusted.
  *
  * <p>Fail-closed: anything that cannot be parsed or classified is rejected.
+ * Database-neutral rules live here (single statement, executable comments,
+ * INTO, locking reads, WHERE/tautology, full table extraction, blacklist,
+ * Upsert/REPLACE refusal); dialect-specific behavior (pagination rewrite,
+ * read-only meta statements, system objects, extra reject patterns) is
+ * delegated to the {@link Dialect}.
  *
- * <p>query path: read switch → single statement → read-only whitelist
- * (SELECT/SHOW/EXPLAIN/DESCRIBE/TABLE) → no INTO / locking reads → LIMIT append/clamp.
+ * <p>query path: read switch → single statement → SELECT (dialect pagination
+ * rewrite) or dialect read-only meta whitelist.
  *
  * <p>execute path: write switch → single statement → INSERT/UPDATE/DELETE only →
  * UPDATE/DELETE need a non-tautological WHERE → every touched table checked against
- * system schemas and the per-datasource write blacklist.
+ * dialect system objects and the per-datasource write blacklist.
  */
 public final class SqlGuard {
 
@@ -61,17 +58,15 @@ public final class SqlGuard {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern INTO_FILE = Pattern.compile(
             "\\bINTO\\s+(OUTFILE|DUMPFILE)\\b", Pattern.CASE_INSENSITIVE);
-    /** Every MySQL statement starting with the SHOW keyword is purely informational. */
-    private static final Pattern SHOW_PREFIX = Pattern.compile("^SHOW\\b", Pattern.CASE_INSENSITIVE);
 
     private static final String DDL_HINT =
             "DDL / stored-procedure / privilege operations (CREATE, ALTER, DROP, TRUNCATE, GRANT, CALL, ...) "
                     + "are not supported by this tool — ask the user to run them manually.";
 
-    private final Set<String> systemSchemas;
+    private final Dialect dialect;
 
-    public SqlGuard(Set<String> systemSchemas) {
-        this.systemSchemas = systemSchemas;
+    public SqlGuard(Dialect dialect) {
+        this.dialect = dialect;
     }
 
     // ------------------------------------------------------------------ query
@@ -83,6 +78,16 @@ public final class SqlGuard {
         }
         Parsed p = parseSingle(sql);
         if (p.error != null) {
+            // Dialect-declared provably-read-only raw prefix (e.g. SQLite EXPLAIN QUERY PLAN):
+            // allow only when the whole input is a single statement (no internal semicolon).
+            Pattern raw = dialect.rawReadOnlyPrefix();
+            if (raw != null && sql != null) {
+                String trimmed = sql.trim();
+                String body = trimmed.endsWith(";") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+                if (raw.matcher(body).find() && body.indexOf(';') < 0) {
+                    return GuardResult.allow(sql);
+                }
+            }
             return GuardResult.reject(p.error);
         }
         Statement st = p.stmt;
@@ -90,84 +95,29 @@ public final class SqlGuard {
         if (st instanceof Select) {
             Select sel = (Select) st;
             if (containsInto(sel) || INTO_FILE.matcher(sql).find()) {
-                return GuardResult.reject("SELECT ... INTO (OUTFILE/DUMPFILE/variables) is not allowed.");
+                return GuardResult.reject("SELECT ... INTO (OUTFILE/DUMPFILE/variables/new table) is not allowed.");
             }
             if (LOCKING_READ.matcher(sql).find()) {
                 return GuardResult.reject("locking reads (FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE) "
                         + "are not allowed via the query tool.");
             }
-            LimitInfo li = applyLimit(sel, ds.effective);
-            return GuardResult.allowLimited(li.changed ? st.toString() : sql,
-                    li.appliedLimit, li.clamped, li.auto);
+            Pattern extra = dialect.extraQueryReject();
+            if (extra != null && extra.matcher(sql).find()) {
+                return GuardResult.reject("locking table hints are not allowed via the query tool "
+                        + "on this datasource type.");
+            }
+            LimitOutcome lo = dialect.applyLimit(sel, ds.effective.defaultQueryLimit, ds.effective.maxQueryRows);
+            if (lo.rejectReason != null) {
+                return GuardResult.reject(lo.rejectReason);
+            }
+            return GuardResult.allowLimited(lo.changed ? st.toString() : sql,
+                    lo.appliedLimit, lo.clamped, lo.auto);
         }
-        if (isReadOnlyMeta(st)) {
-            return GuardResult.allow(sql);
-        }
-        // JSqlParser leaves some SHOW variants (SHOW CREATE TABLE/VIEW, SHOW VARIABLES, ...)
-        // as UnsupportedStatement. SHOW is always read-only in MySQL; stacking was already
-        // rejected, so a statement whose own text starts with the SHOW keyword is safe.
-        if (st instanceof UnsupportedStatement && SHOW_PREFIX.matcher(st.toString().trim()).find()) {
+        if (dialect.isReadOnlyMeta(st)) {
             return GuardResult.allow(sql);
         }
         return GuardResult.reject("query only accepts read-only statements "
-                + "(SELECT / SHOW / EXPLAIN / DESCRIBE). " + hintFor(st));
-    }
-
-    private static boolean isReadOnlyMeta(Statement st) {
-        return st instanceof ShowStatement
-                || st instanceof ShowTablesStatement
-                || st instanceof ShowColumnsStatement
-                || st instanceof ShowIndexStatement
-                || st instanceof DescribeStatement
-                || st instanceof ExplainStatement
-                || st instanceof TableStatement;
-    }
-
-    private static final class LimitInfo {
-        boolean changed;
-        boolean clamped;
-        boolean auto;
-        Integer appliedLimit;
-    }
-
-    /**
-     * Appends LIMIT defaultQueryLimit when absent; clamps an explicit literal LIMIT
-     * to maxQueryRows. Non-literal row counts are left alone (the executor's
-     * setMaxRows caps them anyway).
-     */
-    private static LimitInfo applyLimit(Select sel, Config.EffectiveSettings eff) {
-        LimitInfo info = new LimitInfo();
-        Limit limit = sel.getLimit();
-        if (limit == null) {
-            Limit l = new Limit();
-            l.setRowCount(new LongValue(eff.defaultQueryLimit));
-            sel.setLimit(l);
-            info.changed = true;
-            info.auto = true;
-            info.appliedLimit = Integer.valueOf(eff.defaultQueryLimit);
-            return info;
-        }
-        if (limit.isLimitAll()) {
-            limit.setLimitAll(false);
-            limit.setRowCount(new LongValue(eff.defaultQueryLimit));
-            info.changed = true;
-            info.auto = true;
-            info.appliedLimit = Integer.valueOf(eff.defaultQueryLimit);
-            return info;
-        }
-        Expression rc = limit.getRowCount();
-        if (rc instanceof LongValue) {
-            long v = ((LongValue) rc).getValue();
-            if (v > eff.maxQueryRows) {
-                limit.setRowCount(new LongValue(eff.maxQueryRows));
-                info.changed = true;
-                info.clamped = true;
-                info.appliedLimit = Integer.valueOf(eff.maxQueryRows);
-            } else {
-                info.appliedLimit = Integer.valueOf((int) Math.min(v, Integer.MAX_VALUE));
-            }
-        }
-        return info;
+                + "(SELECT and dialect meta statements). " + hintFor(st));
     }
 
     private static boolean containsInto(Select s) {
@@ -231,9 +181,9 @@ public final class SqlGuard {
                 }
             }
         } else if (st instanceof Upsert) {
-            // JSqlParser models MySQL REPLACE INTO as Upsert — it implies DELETE, forbidden.
-            return GuardResult.reject("REPLACE is not allowed (it implies DELETE). "
-                    + "Use INSERT ... ON DUPLICATE KEY UPDATE or a plain UPDATE instead.");
+            // MySQL REPLACE INTO and SQLite INSERT OR REPLACE both parse as Upsert — imply DELETE.
+            return GuardResult.reject("REPLACE / INSERT OR REPLACE is not allowed (it implies DELETE). "
+                    + "Use INSERT ... ON DUPLICATE KEY UPDATE / ON CONFLICT DO UPDATE or a plain UPDATE instead.");
         } else {
             return GuardResult.reject("execute only accepts INSERT / UPDATE / DELETE. " + hintFor(st));
         }
@@ -267,7 +217,7 @@ public final class SqlGuard {
     }
 
     private GuardResult checkTables(Set<String> rawTables, Config.Datasource ds) {
-        String defaultSchema = normalize(ds.database);
+        String defaultSchema = normalize(firstNonBlank(ds.schema, dialect.defaultSchema(), ds.database));
         for (String raw : rawTables) {
             String full = normalize(raw);
             if (full.isEmpty()) {
@@ -276,9 +226,9 @@ public final class SqlGuard {
             int dot = full.lastIndexOf('.');
             String schema = dot > 0 ? full.substring(0, dot) : defaultSchema;
             String bare = dot > 0 ? full.substring(dot + 1) : full;
-            if (systemSchemas.contains(schema)) {
-                return GuardResult.reject("table '" + raw + "' belongs to system schema '" + schema
-                        + "' — writes to system schemas are forbidden.");
+            if (dialect.isSystemSchema(schema) || dialect.isSystemTable(schema, bare)) {
+                return GuardResult.reject("table '" + raw + "' is a system object (schema '" + schema
+                        + "') — writes to system schemas/tables are forbidden.");
             }
             for (String pattern : ds.writeDenyTables) {
                 if (matchesDeny(pattern, bare, full)) {
@@ -288,6 +238,16 @@ public final class SqlGuard {
             }
         }
         return null;
+    }
+
+    private static String firstNonBlank(String a, String b, String c) {
+        if (a != null && !a.trim().isEmpty()) {
+            return a;
+        }
+        if (b != null && !b.trim().isEmpty()) {
+            return b;
+        }
+        return c;
     }
 
     private static void addTable(Set<String> out, Table t) {

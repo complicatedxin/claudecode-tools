@@ -57,10 +57,15 @@ public class Config {
 
     public static class Datasource {
         public String name;
+        /** mysql (aliases: mariadb) | postgresql (postgres/pg) | sqlite | sqlserver (mssql) */
         public String type = "mysql";
         public String host;
         public int port = 3306;
         public String database;
+        /** SQLite only: database file path (or :memory:). */
+        public String file;
+        /** Schema for unqualified names: PG defaults to public, SQL Server to dbo; MySQL ignores. */
+        public String schema;
         public String user;
         /** Literal or ${ENV_VAR} reference (expanded at load time; never exposed via tools). */
         public String password;

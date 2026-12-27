@@ -9,7 +9,7 @@ Claude Code 插件 / skill 组件的 **monorepo**，仓库根即 marketplace（�
 
 | 目录 | 说明 |
 |---|---|
-| [`db-access-plugin/`](db-access-plugin/) | 数据库访问 MCP 工具（MySQL 优先）：schema 自省、只读查询（无 LIMIT 自动 20 行）、需用户逐次确认的写入（仅 INSERT/UPDATE/DELETE），内置 SQL 安全护栏与审计日志。详见其 [README](db-access-plugin/README.md) |
+| [`db-access-plugin/`](db-access-plugin/) | 数据库访问 MCP 工具（**MySQL / PostgreSQL / SQLite / SQL Server** 及同协议家族）：schema 自省、只读查询（自动行数上限）、需用户逐次确认的写入（仅 INSERT/UPDATE/DELETE，含原子批写 execute_batch）、配置热重载、SQL 安全护栏与审计轮转。详见其 [README](db-access-plugin/README.md) |
 
 ## 安装
 
@@ -67,7 +67,8 @@ claude plugin marketplace add ./          # 本地 monorepo 作为市场
 
 - `db-access-plugin/scripts/`：E2E 脚本与种子 SQL（`python3 scripts/e2e.py`，需本地 MySQL 与
   `DB_ACCESS_CONFIG` 指向的测试配置；单测 `mvn test`）
-- GitHub Actions（`.github/workflows/ci.yml`）：push/PR 自动跑单测 + 真实 MySQL 8 E2E 矩阵；
+- GitHub Actions（`.github/workflows/ci.yml`）：push/PR 自动跑 98 单测 + **四库真实 E2E**
+  （mysql:8 / postgres:16 / mssql:2022 service 容器 + 嵌入式 SQLite）；
   打 `v*` tag 自动建 Release 并附最新构建的 jar
 
 ## 安全约定

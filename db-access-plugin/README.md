@@ -6,7 +6,19 @@
 
 - 形态：标准 **MCP server**（stdio，其他支持 MCP 的 agent 也能用）+ Claude Code plugin 包装
 - 技术：Java 21 构建/运行（自有代码 Java 8 语法级别），官方 MCP Java SDK + JDBC + HikariCP + JSqlParser
-- 数据库：**MySQL 优先**；其他数据库 = 新增 `Dialect` 实现 + JDBC 驱动（见「扩展」）
+- 数据库：**MySQL / PostgreSQL / SQLite / SQL Server**（含同协议家族，见下表）；其他数据库 = 新增 `Dialect` 实现 + JDBC 驱动（见「扩展」）
+
+## 数据库支持矩阵
+
+| type（含别名） | 覆盖家族 | 分页方言 | 备注 |
+|---|---|---|---|
+| `mysql` / `mariadb` | MySQL、MariaDB、TiDB、OceanBase MySQL 模式、PolarDB-MySQL、Aurora MySQL、GreatSQL、TDSQL 等 | LIMIT | 基准实现 |
+| `postgresql` / `postgres` / `pg` | PostgreSQL、Greenplum、CockroachDB、YugabyteDB、openGauss/GaussDB、KingbaseES、Redshift、PolarDB-PG 等（PG 协议系，尽力兼容） | LIMIT | `schema` 缺省 public；`SELECT INTO`（建表）被拦截；支持 ON CONFLICT |
+| `sqlite` | SQLite（嵌入式文件库，零基础设施） | LIMIT | 用 `file` 配置（支持 `:memory:`）；池=1（单写锁）；PRAGMA 语句 fail-closed，自省走工具；`sqlite_*` 内部表禁写；INSERT OR REPLACE 拒绝 |
+| `sqlserver` / `mssql` | SQL Server、Azure SQL | **TOP / OFFSET-FETCH** | 无 LIMIT 自动 TOP 20；有 ORDER BY 用 OFFSET/FETCH；MySQL 风格 LIMIT 自动转换；OFFSET 无 ORDER BY 拒绝并提示；`sys` 禁写；锁提示（UPDLOCK 等）拒绝；本地实例通常需 `encrypt=false` |
+
+> 家族归并原则：协议/驱动可共用的算一类。PG/MSSQL 的真实连接验证由 CI 承担
+> （GitHub Actions 起 postgres:16 / mssql:2022 容器跑完整 E2E）；本地验证 MySQL + SQLite。
 
 ## 工具面（6 个 MCP 工具）
 
@@ -37,8 +49,9 @@
 （animal-sniffer 强制校验）；运行时因官方 MCP SDK 需要 JRE 17+。
 
 ```bash
-mvn package        # 产物: dist/db-access-claudecode.jar（shaded fat jar）
-mvn test           # 38 个安全矩阵/配置测试
+mvn package        # 产物: dist/db-access-claudecode.jar（shaded fat jar，~29MB，含四库驱动）
+mvn test           # 98 个单测：四方言护栏矩阵/配置/热重载/轮转/池管理
+python scripts/e2e.py   # 真实数据库 E2E（本地 MySQL+SQLite；CI 四库全跑）
 ```
 
 ## 配置
@@ -66,6 +79,19 @@ mvn test           # 38 个安全矩阵/配置测试
     "write": true,                // 写工具开关，默认 true
     "writeDenyTables": ["audit_*"],  // write=true 时的表级写黑名单（* 通配）
     "params": { "useSSL": "false" }  // 额外 JDBC 参数（安全关键参数由服务端强制）
+  }, {
+    "name": "dev-pg", "type": "postgresql",
+    "host": "127.0.0.1", "port": 5432, "database": "app",
+    "schema": "public",           // 可选，缺省 public（mssql 缺省 dbo）
+    "user": "postgres", "password": "${PG_DEV_PASSWORD}"
+  }, {
+    "name": "local-lite", "type": "sqlite",
+    "file": "D:/data/app.db"      // sqlite 专用：文件路径或 :memory:，免 host/user/password
+  }, {
+    "name": "dev-mssql", "type": "sqlserver",
+    "host": "127.0.0.1", "port": 1433, "database": "app",
+    "user": "sa", "password": "${MSSQL_DEV_PASSWORD}",
+    "params": { "encrypt": "false", "trustServerCertificate": "true" }
   }]
 }
 ```
@@ -112,15 +138,21 @@ claude plugin marketplace add complicatedxin/claudecode-tools --sparse db-access
 
 ## 扩展其他数据库
 
-1. 实现 `db/Dialect.java`（JDBC URL、系统库清单、information_schema 风格的自省查询）
+1. 实现 `db/Dialect.java`：JDBC URL（强制安全参数）、自省查询、分页改写（`applyLimit`）、
+   只读元语句白名单、系统库/表判定、能力开关（事务/池容量/连接只读/raw 只读前缀）
 2. `pom.xml` 加对应 JDBC 驱动
-3. 在 `db/Dialects.java` 注册，配置 `type` 使用新值
+3. 在 `db/Dialects.java` 注册（含别名），配置 `type` 使用新值
+4. 参照 `scripts/e2e.py` 的 generic_section 补 E2E 段 + CI 种子
 
-SQL 护栏基于 JSqlParser 多方言 AST；LIMIT 改写目前为 MySQL 风格，接入其他方言时按需调整。
+SQL 护栏基于 JSqlParser 多方言 AST，数据库无关规则（单语句/WHERE/恒真式/黑名单/fail-closed）
+全局共享；方言差异全部收敛在 Dialect。标准 LIMIT 系（MySQL/PG/SQLite）复用 `LimitSupport`。
 
 ## 已知边界（MVP）
 
 - 单语句调用独立 autocommit；`execute_batch` 提供单调用内事务，无跨调用事务
 - 恒真式检测为尽力而为（简单常量式），复杂恒真式不保证识别——写操作仍有用户确认兜底
 - SELECT 中调用的存储函数若有副作用无法静态拦截（数据库账号权限是最终防线，建议最小权限账号）
+- SQL Server：UNION 等复杂查询不做自动分页改写（拒绝并提示显式 TOP/OFFSET-FETCH）
+- SQLite：PRAGMA 一律 fail-closed（部分 PRAGMA 会写库）；表名含特殊字符时自省工具不支持
+- PG 协议系衍生库（CockroachDB/openGauss 等）为尽力兼容，以 CI/实测为准
 - 远程 HTTP/SSE 部署、数据脱敏未实现

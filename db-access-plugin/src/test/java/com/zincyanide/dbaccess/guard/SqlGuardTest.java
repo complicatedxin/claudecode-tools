@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SqlGuardTest {
 
-    private final SqlGuard guard = new SqlGuard(Dialects.forType("mysql").systemSchemas());
+    private final SqlGuard guard = new SqlGuard(Dialects.forType("mysql"));
 
     private Config.Datasource ds() {
         Config.Datasource ds = new Config.Datasource();

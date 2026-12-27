@@ -86,7 +86,7 @@ public final class DataSourceManager implements AutoCloseable {
         hc.setJdbcUrl(dialect.jdbcUrl(ds));
         hc.setUsername(ds.user);
         hc.setPassword(ds.password == null ? "" : ds.password);
-        hc.setMaximumPoolSize(2);
+        hc.setMaximumPoolSize(dialect.maxPoolSize());
         hc.setMinimumIdle(0);
         hc.setIdleTimeout(60000);
         hc.setConnectionTimeout(10000);

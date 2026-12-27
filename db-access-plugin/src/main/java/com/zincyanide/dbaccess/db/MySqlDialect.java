@@ -1,6 +1,17 @@
 package com.zincyanide.dbaccess.db;
 
 import com.zincyanide.dbaccess.config.Config;
+import com.zincyanide.dbaccess.guard.LimitOutcome;
+import net.sf.jsqlparser.statement.DescribeStatement;
+import net.sf.jsqlparser.statement.ExplainStatement;
+import net.sf.jsqlparser.statement.ShowColumnsStatement;
+import net.sf.jsqlparser.statement.ShowStatement;
+import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.UnsupportedStatement;
+import net.sf.jsqlparser.statement.select.Select;
+import net.sf.jsqlparser.statement.select.TableStatement;
+import net.sf.jsqlparser.statement.show.ShowIndexStatement;
+import net.sf.jsqlparser.statement.show.ShowTablesStatement;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
@@ -16,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * MySQL/MariaDB dialect. Introspection via information_schema (bind parameters only —
@@ -25,6 +37,9 @@ public final class MySqlDialect implements Dialect {
 
     private static final Set<String> SYSTEM_SCHEMAS = Collections.unmodifiableSet(
             new HashSet<String>(Arrays.asList("mysql", "information_schema", "performance_schema", "sys")));
+
+    /** Every MySQL statement starting with the SHOW keyword is purely informational. */
+    private static final Pattern SHOW_PREFIX = Pattern.compile("^SHOW\\b", Pattern.CASE_INSENSITIVE);
 
     @Override
     public String type() {
@@ -70,8 +85,30 @@ public final class MySqlDialect implements Dialect {
     }
 
     @Override
-    public Set<String> systemSchemas() {
-        return SYSTEM_SCHEMAS;
+    public boolean isSystemSchema(String schema) {
+        return schema != null && SYSTEM_SCHEMAS.contains(schema);
+    }
+
+    @Override
+    public LimitOutcome applyLimit(Select sel, int defaultQueryLimit, int maxQueryRows) {
+        return LimitSupport.applyMySqlStyle(sel, defaultQueryLimit, maxQueryRows);
+    }
+
+    @Override
+    public boolean isReadOnlyMeta(Statement st) {
+        if (st instanceof ShowStatement
+                || st instanceof ShowTablesStatement
+                || st instanceof ShowColumnsStatement
+                || st instanceof ShowIndexStatement
+                || st instanceof DescribeStatement
+                || st instanceof ExplainStatement
+                || st instanceof TableStatement) {
+            return true;
+        }
+        // JSqlParser leaves some SHOW variants (SHOW CREATE TABLE/VIEW, SHOW VARIABLES, ...)
+        // as UnsupportedStatement. SHOW is always read-only in MySQL; stacking was already
+        // rejected, so a statement whose own text starts with the SHOW keyword is safe.
+        return st instanceof UnsupportedStatement && SHOW_PREFIX.matcher(st.toString().trim()).find();
     }
 
     @Override
