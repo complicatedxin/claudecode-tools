@@ -2,6 +2,8 @@ package com.zincyanide.dbaccess.exec;
 
 import com.zincyanide.dbaccess.config.Config;
 import com.zincyanide.dbaccess.db.DataSourceManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -20,10 +22,77 @@ import java.util.Map;
  */
 public final class QueryExecutor {
 
+    private static final Logger LOG = LoggerFactory.getLogger(QueryExecutor.class);
+
     private final DataSourceManager dsm;
 
     public QueryExecutor(DataSourceManager dsm) {
         this.dsm = dsm;
+    }
+
+    /** A batch statement failed at runtime; the whole transaction was rolled back. */
+    public static final class BatchExecutionException extends SQLException {
+        /** Zero-based index of the failing statement within the batch. */
+        public final int failedIndex;
+
+        public BatchExecutionException(int failedIndex, SQLException cause) {
+            super(cause.getMessage(), cause.getSQLState(), cause.getErrorCode(), cause);
+            this.failedIndex = failedIndex;
+        }
+    }
+
+    /**
+     * Executes guard-approved statements atomically in ONE transaction on a single
+     * connection: all succeed → commit; any failure → rollback everything.
+     */
+    public BatchResult executeBatch(Config.Datasource ds, List<String> statements) throws SQLException {
+        long t0 = System.currentTimeMillis();
+        BatchResult r = new BatchResult();
+        r.results = new ArrayList<BatchResult.StatementResult>();
+        int current = 0;
+        try (Connection c = dsm.get(ds)) {
+            c.setReadOnly(false);
+            c.setAutoCommit(false);
+            try {
+                for (current = 0; current < statements.size(); current++) {
+                    try (Statement st = c.createStatement()) {
+                        st.setQueryTimeout(ds.effective.queryTimeoutSeconds);
+                        int affected = st.executeUpdate(statements.get(current), Statement.RETURN_GENERATED_KEYS);
+                        BatchResult.StatementResult sr = new BatchResult.StatementResult();
+                        sr.index = current;
+                        sr.affectedRows = affected;
+                        try (ResultSet keys = st.getGeneratedKeys()) {
+                            if (keys.next()) {
+                                long id = keys.getLong(1);
+                                if (!keys.wasNull()) {
+                                    sr.insertId = Long.valueOf(id);
+                                }
+                            }
+                        } catch (SQLException ignore) {
+                            // not every statement produces generated keys
+                        }
+                        r.results.add(sr);
+                        r.totalAffectedRows += affected;
+                    }
+                }
+                c.commit();
+            } catch (SQLException e) {
+                try {
+                    c.rollback();
+                } catch (SQLException re) {
+                    LOG.error("batch rollback failed after statement #{} error: {}", current + 1, re.getMessage());
+                }
+                throw new BatchExecutionException(current, e);
+            } finally {
+                try {
+                    c.setAutoCommit(true);
+                } catch (SQLException ignore) {
+                    // connection returns to pool; Hikari resets state on return
+                }
+            }
+        }
+        r.elapsedMs = System.currentTimeMillis() - t0;
+        return r;
     }
 
     /**

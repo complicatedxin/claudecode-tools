@@ -3,8 +3,11 @@
     "defaultQueryLimit": 20,
     "maxQueryRows": 1000,
     "queryTimeoutSeconds": 30,
-    "maxCellContentLength": 2000
+    "maxCellContentLength": 2000,
+    "maxBatchStatements": 50
   },
+  "auditLogMaxBytes": 5242880,
+  "auditLogBackups": 3,
   "datasources": [
     {
       "name": "dev-mysql",

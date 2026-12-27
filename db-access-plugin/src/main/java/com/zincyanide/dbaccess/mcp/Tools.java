@@ -3,9 +3,11 @@ package com.zincyanide.dbaccess.mcp;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zincyanide.dbaccess.audit.AuditLog;
 import com.zincyanide.dbaccess.config.Config;
+import com.zincyanide.dbaccess.config.ConfigManager;
 import com.zincyanide.dbaccess.db.DataSourceManager;
 import com.zincyanide.dbaccess.db.Dialect;
 import com.zincyanide.dbaccess.db.Dialects;
+import com.zincyanide.dbaccess.exec.BatchResult;
 import com.zincyanide.dbaccess.exec.ExecResult;
 import com.zincyanide.dbaccess.exec.QueryExecutor;
 import com.zincyanide.dbaccess.exec.QueryResult;
@@ -48,8 +50,15 @@ public final class Tools {
                     + "\"description\":\"Datasource name from list_datasources\"},"
                     + "\"sql\":{\"type\":\"string\",\"description\":\"Exactly one SQL statement\"}},"
                     + "\"required\":[\"datasource\",\"sql\"],\"additionalProperties\":false}";
+    private static final String SCHEMA_DS_STATEMENTS =
+            "{\"type\":\"object\",\"properties\":{\"datasource\":{\"type\":\"string\","
+                    + "\"description\":\"Datasource name from list_datasources\"},"
+                    + "\"statements\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1,"
+                    + "\"description\":\"Ordered single SQL statements (INSERT/UPDATE/DELETE), "
+                    + "executed atomically in one transaction\"}},"
+                    + "\"required\":[\"datasource\",\"statements\"],\"additionalProperties\":false}";
 
-    private final Config cfg;
+    private final ConfigManager cm;
     private final DataSourceManager dsm;
     private final SqlGuard guard;
     private final QueryExecutor exec;
@@ -57,8 +66,8 @@ public final class Tools {
     private final McpJsonMapper mapper;
     private final ObjectMapper om = new ObjectMapper();
 
-    public Tools(Config cfg, DataSourceManager dsm, AuditLog audit, McpJsonMapper mapper) {
-        this.cfg = cfg;
+    public Tools(ConfigManager cm, DataSourceManager dsm, AuditLog audit, McpJsonMapper mapper) {
+        this.cm = cm;
         this.dsm = dsm;
         this.audit = audit;
         this.mapper = mapper;
@@ -103,16 +112,39 @@ public final class Tools {
                         + "Returns JSON {affectedRows, insertId, elapsedMs}.",
                 SCHEMA_DS_SQL, writeAnnotations()),
                 (ex, req) -> handle(() -> execute(arg(req, "datasource"), arg(req, "sql"))));
+
+        spec.toolCall(tool("execute_batch",
+                "Execute multiple data-modification statements (INSERT/UPDATE/DELETE only) "
+                        + "atomically in ONE transaction. All statements are guard-checked up front: "
+                        + "any rejection refuses the whole batch with nothing executed; any runtime "
+                        + "failure rolls back everything. One user confirmation shows all statements. "
+                        + "Same rules as execute (WHERE required for UPDATE/DELETE, system schemas and "
+                        + "writeDenyTables protected, DDL rejected). Max maxBatchStatements (default 50). "
+                        + "Returns JSON {results:[{index,affectedRows,insertId}], totalAffectedRows, elapsedMs}.",
+                SCHEMA_DS_STATEMENTS, writeAnnotations()),
+                (ex, req) -> handle(() -> executeBatch(arg(req, "datasource"),
+                        req.arguments() == null ? null : req.arguments().get("statements"))));
     }
 
     // --------------------------------------------------------------- handlers
 
     private McpSchema.CallToolResult listDatasources() {
+        Config cfg = cm.get();
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("configPath", cfg.sourcePath);
+        // Hot-reload health: a broken edit keeps the previous config serving; say so explicitly.
+        String status;
         if (cfg.loadError != null) {
+            status = "unavailable";
             out.put("configError", cfg.loadError);
+        } else if (cm.lastReloadError() != null) {
+            status = "parse_error_kept_previous";
+            out.put("configReloadError", cm.lastReloadError());
+        } else {
+            status = "ok";
         }
+        out.put("configStatus", status);
+        out.put("configLastLoaded", cm.lastReloadTime().toString());
         List<Map<String, Object>> arr = new ArrayList<Map<String, Object>>();
         for (Config.Datasource ds : cfg.datasources) {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
@@ -191,6 +223,65 @@ public final class Tools {
         }
     }
 
+    private McpSchema.CallToolResult executeBatch(String dsName, Object statementsRaw) throws Exception {
+        Config.Datasource ds = resolve(dsName);
+        List<String> statements = validateStatements(statementsRaw, cm.get().defaults.maxBatchStatements);
+        String auditSql = om.writeValueAsString(statements);
+
+        // Precheck ALL statements before touching the database: any rejection refuses
+        // the whole batch with zero execution.
+        List<String> approved = new ArrayList<String>();
+        for (int i = 0; i < statements.size(); i++) {
+            GuardResult g = guard.checkExecute(statements.get(i), ds);
+            if (!g.allowed) {
+                String reason = "statement #" + (i + 1) + " rejected: " + g.reason
+                        + " — whole batch refused, nothing executed.";
+                audit.write("execute_batch", ds.name, auditSql, "rejected", reason);
+                return err(reason, null);
+            }
+            approved.add(g.sql);
+        }
+        try {
+            BatchResult r = exec.executeBatch(ds, approved);
+            audit.write("execute_batch", ds.name, auditSql, "ok",
+                    "totalAffectedRows=" + r.totalAffectedRows);
+            return ok(r);
+        } catch (QueryExecutor.BatchExecutionException e) {
+            String detail = "statement #" + (e.failedIndex + 1) + ": " + e.getMessage()
+                    + " (batch rolled back)";
+            audit.write("execute_batch", ds.name, auditSql, "db_error", detail);
+            return err("statement #" + (e.failedIndex + 1) + " failed: " + e.getMessage()
+                    + " — entire batch rolled back, nothing persisted.",
+                    "Fix the failing statement and resubmit the batch.");
+        } catch (SQLException e) {
+            audit.write("execute_batch", ds.name, auditSql, "db_error", e.getMessage());
+            throw e;
+        }
+    }
+
+    private static List<String> validateStatements(Object raw, int max) throws ToolException {
+        if (!(raw instanceof List)) {
+            throw new ToolException("argument 'statements' must be an array of SQL strings.", null);
+        }
+        List<?> list = (List<?>) raw;
+        if (list.isEmpty()) {
+            throw new ToolException("'statements' must contain at least one statement.", null);
+        }
+        if (list.size() > max) {
+            throw new ToolException("batch too large: " + list.size() + " statements "
+                    + "(maxBatchStatements=" + max + "). Split into smaller batches.", null);
+        }
+        List<String> out = new ArrayList<String>();
+        for (int i = 0; i < list.size(); i++) {
+            Object o = list.get(i);
+            if (!(o instanceof String)) {
+                throw new ToolException("statements[" + i + "] is not a string.", null);
+            }
+            out.add((String) o);
+        }
+        return out;
+    }
+
     // --------------------------------------------------------------- plumbing
 
     private interface Body {
@@ -246,8 +337,10 @@ public final class Tools {
     }
 
     private Config.Datasource resolve(String name) throws ToolException {
+        Config cfg = cm.get();
         if (cfg.loadError != null) {
-            throw new ToolException(cfg.loadError, "Fix the config file, then restart the MCP server.");
+            throw new ToolException(cfg.loadError,
+                    "Fix the config file — changes hot-reload within a few seconds, no restart needed.");
         }
         if (name == null || name.trim().isEmpty()) {
             throw new ToolException("argument 'datasource' is required.", "Call list_datasources first.");
@@ -258,14 +351,14 @@ public final class Tools {
         }
         if (ds.configError != null) {
             throw new ToolException("datasource '" + name + "' is misconfigured: " + ds.configError,
-                    "Fix the config file, then restart the MCP server.");
+                    "Fix the config file — changes hot-reload within a few seconds, no restart needed.");
         }
         return ds;
     }
 
     private String names() {
         StringBuilder sb = new StringBuilder();
-        for (Config.Datasource ds : cfg.datasources) {
+        for (Config.Datasource ds : cm.get().datasources) {
             if (sb.length() > 0) {
                 sb.append(", ");
             }

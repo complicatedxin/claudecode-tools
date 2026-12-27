@@ -3,6 +3,7 @@ package com.zincyanide.dbaccess;
 import com.zincyanide.dbaccess.audit.AuditLog;
 import com.zincyanide.dbaccess.config.Config;
 import com.zincyanide.dbaccess.config.ConfigLoader;
+import com.zincyanide.dbaccess.config.ConfigManager;
 import com.zincyanide.dbaccess.db.DataSourceManager;
 import com.zincyanide.dbaccess.mcp.Tools;
 import io.modelcontextprotocol.json.McpJsonDefaults;
@@ -34,11 +35,12 @@ public final class Main {
 
     private static final String INSTRUCTIONS =
             "Guarded database access for code agents. Workflow: list_datasources -> "
-                    + "list_tables / describe_table -> assemble SQL -> query (reads) or execute "
-                    + "(writes, user-confirmed). query auto-appends LIMIT 20 when absent. execute "
-                    + "accepts INSERT/UPDATE/DELETE only; UPDATE/DELETE need a real WHERE; DDL must "
-                    + "be run by the user manually. Never retry a rejected statement unchanged — "
-                    + "read the rejection reason.";
+                    + "list_tables / describe_table -> assemble SQL -> query (reads), execute "
+                    + "(single write) or execute_batch (atomic multi-statement write); writes are "
+                    + "user-confirmed. query auto-appends LIMIT 20 when absent. Writes accept "
+                    + "INSERT/UPDATE/DELETE only; UPDATE/DELETE need a real WHERE; DDL must be run "
+                    + "by the user manually. Config hot-reloads within seconds. Never retry a "
+                    + "rejected statement unchanged — read the rejection reason.";
 
     private Main() {
     }
@@ -51,8 +53,10 @@ public final class Main {
         if (cfg.loadError != null) {
             LOG.warn("config problem: {}", cfg.loadError);
         }
+        final ConfigManager cm = new ConfigManager(cfg);
         final DataSourceManager dsm = new DataSourceManager();
-        AuditLog audit = new AuditLog(cfg);
+        cm.onChange(dsm::reconcile);
+        AuditLog audit = new AuditLog(cm);
 
         // Signal EOF on stdin so the process exits when the client disconnects.
         final CountDownLatch eof = new CountDownLatch(1);
@@ -80,15 +84,17 @@ public final class Main {
         StdioServerTransportProvider transport = new StdioServerTransportProvider(mapper, stdin, System.out);
 
         McpServer.SyncSpecification<?> spec = McpServer.sync(transport)
-                .serverInfo("db-access-claudecode", "0.1.0")
+                .serverInfo("db-access-claudecode", "0.2.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(true).logging().build())
                 .instructions(INSTRUCTIONS);
-        new Tools(cfg, dsm, audit, mapper).registerAll(spec);
+        new Tools(cm, dsm, audit, mapper).registerAll(spec);
         final McpSyncServer server = spec.build();
+        cm.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
             @Override
             public void run() {
+                cm.stop();
                 server.closeGracefully();
                 dsm.close();
             }
@@ -96,6 +102,7 @@ public final class Main {
 
         LOG.info("db-access MCP server started (datasources: {})", cfg.datasources.size());
         eof.await();
+        cm.stop();
         server.closeGracefully();
         dsm.close();
     }

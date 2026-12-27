@@ -31,6 +31,11 @@ public final class ConfigLoader {
             path = System.getProperty("user.home") + File.separator + ".claudecode-tools"
                     + File.separator + ".db-access" + File.separator + "config.json";
         }
+        return load(path);
+    }
+
+    /** Loads from an explicit path (used by hot reload). Never throws; problems go to loadError. */
+    public static Config load(String path) {
         Config cfg = new Config();
         cfg.sourcePath = path;
 
@@ -46,6 +51,15 @@ public final class ConfigLoader {
             cfg.sourcePath = path;
         } catch (Exception e) {
             cfg.loadError = "Config parse failed (" + path + "): " + e.getMessage();
+            return cfg;
+        }
+
+        if (cfg.defaults.maxBatchStatements < 1) {
+            cfg.loadError = "defaults.maxBatchStatements must be >= 1";
+            return cfg;
+        }
+        if (cfg.auditLogMaxBytes < 1 || cfg.auditLogBackups < 1) {
+            cfg.loadError = "auditLogMaxBytes and auditLogBackups must be >= 1";
             return cfg;
         }
 

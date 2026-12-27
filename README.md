@@ -1,5 +1,7 @@
 # claudecode-tools
 
+[![CI](https://github.com/complicatedxin/claudecode-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/complicatedxin/claudecode-tools/actions/workflows/ci.yml)
+
 Claude Code 插件 / skill 组件的 **monorepo**，仓库根即 marketplace（市场名：`zincyanide-claudecode-tools`）。
 每个子目录是一个独立插件，可整仓安装，也可用**稀疏检出**只取所需工具。
 
@@ -46,8 +48,9 @@ claude plugin install db-access@zincyanide-claudecode-tools
 本地开发调试：
 
 ```shell
-claude --plugin-dir D:/Java/project/claudecode-tools/db-access-plugin   # 临时加载单个插件
-claude plugin marketplace add D:/Java/project/claudecode-tools          # 本地 monorepo 作为市场
+# 在本仓库根目录执行：
+claude --plugin-dir ./db-access-plugin    # 临时加载单个插件
+claude plugin marketplace add ./          # 本地 monorepo 作为市场
 ```
 
 ## 新增插件 / skill 组件
@@ -59,6 +62,13 @@ claude plugin marketplace add D:/Java/project/claudecode-tools          # 本地
 3. **纯 skill 包**就是只含 `skills/` 的插件目录，同样注册即可
 4. 运行期产物（jar 等）**必须提交进仓库**——插件安装没有构建步骤；日志/临时文件已被根 `.gitignore` 忽略
 5. 校验：`claude plugin validate my-plugin`
+
+## 开发与 CI
+
+- `db-access-plugin/scripts/`：E2E 脚本与种子 SQL（`python3 scripts/e2e.py`，需本地 MySQL 与
+  `DB_ACCESS_CONFIG` 指向的测试配置；单测 `mvn test`）
+- GitHub Actions（`.github/workflows/ci.yml`）：push/PR 自动跑单测 + 真实 MySQL 8 E2E 矩阵；
+  打 `v*` tag 自动建 Release 并附最新构建的 jar
 
 ## 安全约定
 

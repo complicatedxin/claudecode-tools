@@ -16,8 +16,13 @@ safety guard before execution; rejections explain the violated rule.
    keys, indexes, foreign keys, comments) BEFORE writing SQL. Do not guess column
    names. These work even when a datasource has `read: false`.
 3. **`query`** (reads) — SELECT / SHOW / EXPLAIN / DESCRIBE.
-4. **`execute`** (writes) — INSERT / UPDATE / DELETE only. The user must confirm
-   every call; the confirmation dialog shows your SQL.
+4. **`execute`** (single write) — INSERT / UPDATE / DELETE only. The user must
+   confirm every call; the confirmation dialog shows your SQL.
+5. **`execute_batch`** (atomic multi-write) — an ordered array of INSERT/UPDATE/
+   DELETE statements executed in ONE transaction: all guard-checked up front
+   (any rejection refuses the whole batch, nothing executed), any runtime failure
+   rolls back everything. Prefer it for related rows (e.g. parent + children).
+   One confirmation shows all statements. Max 50 statements (maxBatchStatements).
 
 ## Rules the guard enforces (do not fight them)
 
@@ -43,7 +48,12 @@ safety guard before execution; rejections explain the violated rule.
   never retry the same rejected SQL unchanged.
 - A database error (unknown column, constraint violation, ...): read the message,
   re-check the schema with `describe_table`, then correct and retry.
-- Each call is autocommit; there are no cross-call transactions. Order dependent
-  writes carefully and verify with `query` afterwards.
+- Single writes are autocommit; use `execute_batch` when several writes must
+  succeed or fail together. There are no cross-call transactions. Verify results
+  with `query` afterwards.
+- Datasource config hot-reloads within seconds (no server restart). If a call
+  reports a config problem, check `list_datasources` → `configStatus`:
+  `parse_error_kept_previous` means the config file was edited into a broken
+  state and the previous config is still serving — tell the user to fix the file.
 - Long cell values are truncated in results; do not assume a truncated value is
   the full value.

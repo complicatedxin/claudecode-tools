@@ -8,7 +8,7 @@
 - 技术：Java 21 构建/运行（自有代码 Java 8 语法级别），官方 MCP Java SDK + JDBC + HikariCP + JSqlParser
 - 数据库：**MySQL 优先**；其他数据库 = 新增 `Dialect` 实现 + JDBC 驱动（见「扩展」）
 
-## 工具面（5 个 MCP 工具）
+## 工具面（6 个 MCP 工具）
 
 | 工具 | 说明 |
 |---|---|
@@ -17,6 +17,7 @@
 | `describe_table` | 列/类型/可空/默认值/键/索引/外键/表注释，不受 read 开关限制 |
 | `query` | 只读执行（SELECT/SHOW/EXPLAIN/DESCRIBE）；无 LIMIT 自动追加 `LIMIT 20`（可配）；显式 LIMIT 超上限被钳制 |
 | `execute` | **仅 INSERT/UPDATE/DELETE**；每次调用经 Claude Code 确认弹窗向你展示 SQL |
+| `execute_batch` | **单事务原子批写**：多条 INSERT/UPDATE/DELETE 逐条预检（任一被拒整批零执行），运行期任一失败全部回滚；一次确认展示全部 SQL；上限 `maxBatchStatements`（默认 50） |
 
 ## 安全护栏
 
@@ -52,8 +53,11 @@ mvn test           # 38 个安全矩阵/配置测试
     "defaultQueryLimit": 20,      // SELECT 无显式 LIMIT 时自动追加的行数
     "maxQueryRows": 1000,         // 查询结果行数硬上限（显式 LIMIT 也会被钳制）
     "queryTimeoutSeconds": 30,    // 语句查询超时
-    "maxCellContentLength": 2000  // 单元格内容最大字符数，超出截断
+    "maxCellContentLength": 2000, // 单元格内容最大字符数，超出截断
+    "maxBatchStatements": 50      // execute_batch 单次最大语句数
   },
+  "auditLogMaxBytes": 5242880,    // 审计日志轮转阈值（默认 5MB）
+  "auditLogBackups": 3,           // 轮转备份份数（audit.log.1..N）
   "datasources": [{
     "name": "dev-mysql", "type": "mysql",
     "host": "127.0.0.1", "port": 3306, "database": "mydb",
@@ -66,17 +70,22 @@ mvn test           # 38 个安全矩阵/配置测试
 }
 ```
 
-- 数据源级可覆盖 `defaults` 中四个同名键
+- 数据源级可覆盖 `defaults` 中四个行数/超时/截断键
 - 顶层可选 `auditLogFile` 覆盖审计日志路径；**缺省写 MCP server 所在目录**
-  （即 `dist/audit.log`，运行时按 jar 位置推导）
+  （即 `dist/audit.log`，运行时按 jar 位置推导）；按大小自动轮转
 - 未知配置键会直接报错（防止拼写错误被静默忽略）
+
+**配置热重载**：服务器每 5s 检测配置文件变更并自动重载，**无需重启**。改坏了也不怕：
+JSON 语法错/未知键/写了一半 → 保留旧配置继续服务，`list_datasources` 的 `configStatus`
+会显示 `parse_error_kept_previous` 及错误详情；文件修好后自动恢复。连接参数变更会重建
+对应连接池；读写开关/黑名单/限额变更即时生效。
 
 ## 安装到 Claude Code
 
 临时加载（开发调试）：
 
 ```bash
-claude --plugin-dir D:/Java/project/claudecode-tools/db-access-plugin
+claude --plugin-dir .    # 在本插件目录（db-access-plugin）内执行
 ```
 
 永久安装（monorepo 根目录即 marketplace，见上级目录 README）：
@@ -92,9 +101,9 @@ claude plugin install db-access@zincyanide-claudecode-tools
 claude plugin marketplace add complicatedxin/claudecode-tools --sparse db-access-plugin
 ```
 
-本地 monorepo：`claude plugin marketplace add D:/Java/project/claudecode-tools`。
+本地 monorepo：在仓库根目录执行 `claude plugin marketplace add ./`。
 
-安装后 `/mcp` 可见 `db-access` 的 5 个工具；skill `db-access` 会指导 agent 正确使用。
+安装后 `/mcp` 可见 `db-access` 的 6 个工具；skill `db-access` 会指导 agent 正确使用。
 其他 MCP 客户端：直接以 stdio 方式启动
 `java -Xmx96m -XX:+UseSerialGC -jar dist/db-access-claudecode.jar`。
 
@@ -111,7 +120,7 @@ SQL 护栏基于 JSqlParser 多方言 AST；LIMIT 改写目前为 MySQL 风格�
 
 ## 已知边界（MVP）
 
-- 每次调用独立 autocommit，无跨调用事务
+- 单语句调用独立 autocommit；`execute_batch` 提供单调用内事务，无跨调用事务
 - 恒真式检测为尽力而为（简单常量式），复杂恒真式不保证识别——写操作仍有用户确认兜底
 - SELECT 中调用的存储函数若有副作用无法静态拦截（数据库账号权限是最终防线，建议最小权限账号）
 - 远程 HTTP/SSE 部署、数据脱敏未实现

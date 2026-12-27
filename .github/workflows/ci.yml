@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: e2e-root-pw
+          MYSQL_DATABASE: db_access_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pe2e-root-pw"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Unit tests + shaded jar
+        working-directory: db-access-plugin
+        run: mvn -B -ntp package
+
+      - name: Seed E2E database
+        working-directory: db-access-plugin
+        run: |
+          mysql --protocol=TCP -h 127.0.0.1 -uroot -pe2e-root-pw < scripts/e2e-setup.sql
+          mysql --protocol=TCP -h 127.0.0.1 -uroot -pe2e-root-pw < scripts/e2e-data.sql
+
+      - name: Generate E2E config
+        run: |
+          python3 - "$RUNNER_TEMP/e2e-config.json" <<'EOF'
+          import json, sys
+          cfg = {
+            "defaults": {"defaultQueryLimit": 20, "maxQueryRows": 200,
+                          "queryTimeoutSeconds": 30, "maxCellContentLength": 2000},
+            "datasources": [{
+              "name": "mysql-local", "type": "mysql",
+              "host": "127.0.0.1", "port": 3306, "database": "db_access_test",
+              "user": "root", "password": "e2e-root-pw",
+              "read": True, "write": True,
+              "writeDenyTables": ["audit_*"],
+              "params": {"useSSL": "false"}
+            }]
+          }
+          json.dump(cfg, open(sys.argv[1], "w"))
+          EOF
+
+      - name: E2E matrix (real MySQL)
+        working-directory: db-access-plugin
+        env:
+          DB_ACCESS_CONFIG: ${{ runner.temp }}/e2e-config.json
+        run: python3 scripts/e2e.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-access-jar
+          path: db-access-plugin/dist/db-access-claudecode.jar
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: db-access-jar
+
+      - name: Attach jar to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" db-access-claudecode.jar \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes "db-access-claudecode $GITHUB_REF_NAME — shaded MCP server jar (JRE 17+ required)." \
+            || gh release upload "$GITHUB_REF_NAME" db-access-claudecode.jar --repo "$GITHUB_REPOSITORY" --clobber

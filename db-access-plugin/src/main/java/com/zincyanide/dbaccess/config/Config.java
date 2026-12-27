@@ -24,6 +24,10 @@ public class Config {
     public List<Datasource> datasources = new ArrayList<Datasource>();
     /** Optional override for the audit log path. Default: directory of the server jar / audit.log */
     public String auditLogFile;
+    /** Rotate the audit log when it reaches this size in bytes (default 5 MB). */
+    public long auditLogMaxBytes = 5L * 1024 * 1024;
+    /** Number of rotated audit log backups to keep (audit.log.1 .. audit.log.N, default 3). */
+    public int auditLogBackups = 3;
 
     /** Global load problem (file missing / parse error). Server still starts; tools report it. */
     @JsonIgnore
@@ -47,6 +51,8 @@ public class Config {
         public int maxQueryRows = 1000;
         public int queryTimeoutSeconds = 30;
         public int maxCellContentLength = 2000;
+        /** Max statements accepted by execute_batch in one call (default 50). */
+        public int maxBatchStatements = 50;
     }
 
     public static class Datasource {
